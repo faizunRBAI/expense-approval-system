@@ -147,10 +147,20 @@ stages:
           path: ~/.m2/repository/org/owasp/dependency-check-data
           key: owasp-nvd-${{ runner.os }}-v9
           restore-keys: owasp-nvd-${{ runner.os }}-
+      # The gate (failBuildOnCVSS=8) is unchanged. The only addition is that the
+      # findings table is printed BEFORE the step exits, so a failing run ends
+      # with the list of offending artifacts instead of a Maven stack trace --
+      # the report artifact upload is skipped once the job fails, so without this
+      # the actual culprits are unreadable from the log.
       - name: OWASP dependency check
         env:
           NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
-        run: mvn -B -ntp -Powasp verify -DskipTests
+        run: |
+          set -uo pipefail
+          mvn -B -ntp -Powasp verify -DskipTests
+          scan_status=$?
+          bash scripts/reports/cve-summary.sh target/dependency-check-report.json 8.0
+          exit $scan_status
       - name: Secret scanning (Gitleaks)
         uses: gitleaks/gitleaks-action@v2
         env:

@@ -154,7 +154,17 @@ jobs:
         key: owasp-nvd-${{ runner.os }}-v9
         restore-keys: owasp-nvd-${{ runner.os }}-
     - name: OWASP dependency check
-      run: mvn -B -ntp -Powasp verify -DskipTests
+      run: 'set -uo pipefail
+
+        mvn -B -ntp -Powasp verify -DskipTests
+
+        scan_status=$?
+
+        bash scripts/reports/cve-summary.sh target/dependency-check-report.json 8.0
+
+        exit $scan_status
+
+        '
       env:
         NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
     - name: Secret scanning (Gitleaks)
