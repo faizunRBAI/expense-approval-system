@@ -1,0 +1,44 @@
+# Maven
+target/
+!.mvn/wrapper/maven-wrapper.jar
+dependency-reduced-pom.xml
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+nbproject/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Terraform
+infra/.terraform/
+infra/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+
+# Ansible
+ansible/inventory/
+*.retry
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+!**/*.key.j2
+
+# Build and test output
+reports/
+logs/
+*.log

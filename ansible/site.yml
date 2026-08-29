@@ -1,0 +1,74 @@
+---
+# Application delivery for the Expense Approval System.
+#
+# Puppet has already prepared the host (docker engine, nginx, directories).
+# This play renders configuration, pulls the published image and starts the stack.
+#
+# Required extra vars (passed by the configure stage):
+#   app_image, app_image_tag, db_password, jwt_secret, ghcr_user, ghcr_token
+
+- name: Deploy Expense Approval System
+  hosts: app
+  become: true
+  gather_facts: true
+
+  vars:
+    app_dir: /opt/expense-app
+    app_port: 8080
+    db_name: expensedb
+    db_user: expense
+    finance_threshold: "500.00"
+    health_url: "http://127.0.0.1:8080/actuator/health"
+
+  pre_tasks:
+    - name: Wait for the SSH service to accept connections
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+        delay: 5
+
+    - name: Assert the required deployment variables were provided
+      ansible.builtin.assert:
+        that:
+          - app_image is defined and app_image | length > 0
+          - app_image_tag is defined and app_image_tag | length > 0
+          - db_password is defined and db_password | length >= 20
+          - jwt_secret is defined and jwt_secret | length >= 32
+        fail_msg: >-
+          app_image, app_image_tag, db_password (>=20 chars) and
+          jwt_secret (>=32 chars) must all be supplied.
+        quiet: true
+
+    - name: Verify docker is available (installed by the Puppet bootstrap)
+      ansible.builtin.command: docker --version
+      register: docker_version
+      changed_when: false
+
+    - name: Report the docker version in use
+      ansible.builtin.debug:
+        msg: "{{ docker_version.stdout }}"
+
+  roles:
+    - role: app
+
+  post_tasks:
+    - name: Wait for the application to answer on its port
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ app_port }}"
+        state: started
+        timeout: 300
+        delay: 10
+
+    - name: Poll the health endpoint until the application reports UP
+      ansible.builtin.uri:
+        url: "{{ health_url }}"
+        return_content: true
+        status_code: 200
+      register: health_probe
+      retries: 30
+      delay: 10
+      until: health_probe.status == 200 and 'UP' in health_probe.content
+
+    - name: Report the deployed health status
+      ansible.builtin.debug:
+        msg: "Application healthy: {{ health_probe.content }}"

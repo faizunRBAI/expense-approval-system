@@ -1,0 +1,81 @@
+---
+- name: Ensure the application directory exists
+  ansible.builtin.file:
+    path: "{{ app_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Render the application environment file
+  ansible.builtin.template:
+    src: app.env.j2
+    dest: "{{ app_dir }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart application stack
+
+- name: Render the compose file
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ app_dir }}/compose.yaml"
+    owner: root
+    group: root
+    mode: "0640"
+  notify: Restart application stack
+
+- name: Render the nginx reverse-proxy vhost
+  ansible.builtin.template:
+    src: nginx-app.conf.j2
+    dest: /etc/nginx/sites-available/expense-app.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Validate the nginx configuration
+    - Reload nginx
+
+- name: Enable the nginx vhost
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/expense-app.conf
+    dest: /etc/nginx/sites-enabled/expense-app.conf
+    state: link
+    force: true
+  notify:
+    - Validate the nginx configuration
+    - Reload nginx
+
+- name: Log in to the container registry
+  ansible.builtin.command:
+    cmd: docker login ghcr.io --username {{ ghcr_user }} --password-stdin
+    stdin: "{{ ghcr_token }}"
+  register: registry_login
+  changed_when: "'Login Succeeded' in registry_login.stdout"
+  no_log: true
+
+- name: Pull the published application image
+  ansible.builtin.command:
+    cmd: docker pull {{ app_image }}:{{ app_image_tag }}
+  register: image_pull
+  changed_when: "'Downloaded newer image' in image_pull.stdout"
+
+- name: Start the application stack
+  ansible.builtin.command:
+    cmd: docker compose --project-name expense-app --file {{ app_dir }}/compose.yaml up -d --remove-orphans
+    chdir: "{{ app_dir }}"
+  register: compose_up
+  changed_when: >-
+    'Started' in compose_up.stderr
+    or 'Created' in compose_up.stderr
+    or 'Recreated' in compose_up.stderr
+
+- name: Remove unreferenced images to reclaim disk
+  ansible.builtin.command:
+    cmd: docker image prune --force --filter until=168h
+  register: image_prune
+  changed_when: "'Total reclaimed space: 0B' not in image_prune.stdout"
+
+- name: Flush handlers so restarts happen before the health check
+  ansible.builtin.meta: flush_handlers

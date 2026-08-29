@@ -1,0 +1,28 @@
+# udap:meta cloud=aws region=us-east-1 target=ec2-docker
+
+user: Employee / Manager / Finance / Admin { shape: person; udap-type: generic.user }
+ghcr: GHCR Container Registry { shape: rectangle; udap-type: generic.cdn }
+gha: GitHub Actions CI/CD { shape: rectangle; udap-type: generic.app }
+vpc: AWS VPC us-east-1 (default) {
+  eip: Elastic IP { shape: rectangle; udap-type: aws.ec2 }
+  sg: Security Group 22/80/443 { shape: rectangle; udap-type: aws.ec2 }
+  iam: IAM Role + Instance Profile { shape: rectangle; udap-type: aws.ec2 }
+  ec2: EC2 Ubuntu 22.04 t3.small { shape: rectangle; udap-type: aws.ec2 }
+  nginx: Nginx Reverse Proxy :80 { shape: rectangle; udap-type: generic.app }
+  app: Spring Boot 3 API :8080 { shape: rectangle; udap-type: generic.app }
+  db: PostgreSQL 16 Container { shape: cylinder; udap-type: generic.db }
+  vol: pgdata Docker Volume { shape: cylinder; udap-type: aws.s3 }
+}
+
+user -> vpc.eip: HTTPS-ready HTTP 80
+vpc.eip -> vpc.sg: allowed ingress
+vpc.sg -> vpc.nginx: 80 to host
+vpc.nginx -> vpc.app: proxy_pass 127.0.0.1:8080
+vpc.app -> vpc.db: JDBC 5432 (docker net)
+vpc.db -> vpc.vol: persist pgdata
+vpc.iam -> vpc.ec2: SSM + CloudWatch logs
+vpc.ec2 -> vpc.nginx: hosts containers
+gha -> ghcr: push image sha tag
+gha -> vpc.ec2: Puppet bootstrap + Ansible deploy
+vpc.ec2 -> ghcr: docker pull by tag
+gha -> vpc.app: smoke / k6 / actuator health

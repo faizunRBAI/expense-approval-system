@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FindBugsFilter>
+
+  <!-- Spring injects framework-managed beans; storing the reference is the intended pattern. -->
+  <Match>
+    <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2"/>
+  </Match>
+
+  <!-- JPA entities are mutable by design and managed by the persistence context. -->
+  <Match>
+    <Package name="com.enterprise.expense.domain"/>
+    <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2,SE_BAD_FIELD,SE_NO_SERIALVERSIONID"/>
+  </Match>
+
+  <!-- Test sources are not part of the shipped artifact. -->
+  <Match>
+    <Source name="~.*[\\/]src[\\/]test[\\/].*"/>
+  </Match>
+
+</FindBugsFilter>

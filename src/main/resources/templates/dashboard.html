@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Enterprise Expense Approval System</title>
+  <link rel="stylesheet" href="/css/app.css"/>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">EX</span>
+    <div>
+      <h1>Expense Approval System</h1>
+      <p class="tagline">Submit, track and approve employee expense claims</p>
+    </div>
+  </div>
+  <div class="session">
+    <span id="whoami" class="whoami">Not signed in</span>
+    <button id="logoutBtn" type="button" class="ghost" hidden="hidden">Sign out</button>
+  </div>
+</header>
+
+<main>
+  <!-- Login -->
+  <section id="loginPanel" class="card narrow">
+    <h2>Sign in</h2>
+    <p class="hint">Use a seeded demo account or your corporate credentials.</p>
+    <form id="loginForm" autocomplete="on">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" required="required" value="employee@enterprise.test"/>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" required="required" value="Employee12345"/>
+      <button type="submit" class="primary">Sign in</button>
+      <p id="loginError" class="error" role="alert"></p>
+    </form>
+    <details class="demo">
+      <summary>Demo accounts</summary>
+      <ul>
+        <li><code>employee@enterprise.test</code> / <code>Employee12345</code> — Employee</li>
+        <li><code>manager@enterprise.test</code> / <code>Manager12345</code> — Manager</li>
+        <li><code>finance@enterprise.test</code> / <code>Finance12345</code> — Finance</li>
+        <li><code>admin@enterprise.test</code> / <code>Admin12345</code> — Admin</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- Dashboard -->
+  <section id="appPanel" hidden="hidden">
+    <div class="metrics">
+      <div class="metric"><span class="metric-label">Total claims</span><span id="mTotal" class="metric-value">0</span></div>
+      <div class="metric"><span class="metric-label">Approved value</span><span id="mApproved" class="metric-value">0.00</span></div>
+      <div class="metric"><span class="metric-label">Pending value</span><span id="mPending" class="metric-value">0.00</span></div>
+      <div class="metric"><span class="metric-label">Awaiting my action</span><span id="mAwaiting" class="metric-value">0</span></div>
+    </div>
+
+    <div class="columns">
+      <div class="card">
+        <h2>New expense claim</h2>
+        <p class="hint">Claims of <span th:text="${financeThreshold}">500.00</span> or more also require finance approval.</p>
+        <form id="claimForm">
+          <label for="title">Title</label>
+          <input id="title" type="text" required="required" maxlength="200" placeholder="Client visit — Berlin"/>
+
+          <label for="justification">Business justification</label>
+          <textarea id="justification" rows="2" maxlength="2000" placeholder="Quarterly account review"></textarea>
+
+          <fieldset>
+            <legend>Line item</legend>
+            <label for="category">Category</label>
+            <select id="category">
+              <option value="TRAVEL">Travel</option>
+              <option value="ACCOMMODATION">Accommodation</option>
+              <option value="MEALS">Meals</option>
+              <option value="EQUIPMENT">Equipment</option>
+              <option value="SOFTWARE">Software</option>
+              <option value="TRAINING">Training</option>
+              <option value="OTHER">Other</option>
+            </select>
+
+            <label for="description">Description</label>
+            <input id="description" type="text" required="required" maxlength="255" placeholder="Return flight"/>
+
+            <label for="amount">Amount</label>
+            <input id="amount" type="number" min="0.01" step="0.01" required="required" value="250.00"/>
+
+            <label for="spentOn">Date</label>
+            <input id="spentOn" type="date" required="required"/>
+          </fieldset>
+
+          <div class="actions">
+            <button type="submit" class="primary">Create draft</button>
+            <button id="submitLatest" type="button" class="secondary">Submit latest draft</button>
+          </div>
+          <p id="claimMessage" class="message" role="status"></p>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>My claims</h2>
+        <table id="claimsTable">
+          <thead>
+          <tr><th>Reference</th><th>Title</th><th>Amount</th><th>Status</th><th></th></tr>
+          </thead>
+          <tbody id="claimsBody">
+          <tr><td colspan="5" class="empty">No claims yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="approvalCard" class="card" hidden="hidden">
+      <h2>Awaiting my approval</h2>
+      <table>
+        <thead>
+        <tr><th>Reference</th><th>Employee</th><th>Amount</th><th>Decision</th></tr>
+        </thead>
+        <tbody id="approvalsBody">
+        <tr><td colspan="4" class="empty">Nothing awaiting your decision.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span>Version <span th:text="${appVersion}">1.0.0</span></span>
+  <a href="/swagger-ui.html">API docs</a>
+  <a href="/actuator/health">Health</a>
+  <a href="/actuator/prometheus">Metrics</a>
+</footer>
+
+<script src="/js/app.js"></script>
+</body>
+</html>

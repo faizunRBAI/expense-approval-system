@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+
+  <!--
+    Suppressions are exceptions that must be justified and time-boxed.
+    Add entries here only with a CVE reference, a reason, and a review date.
+    The build fails on CVSS >= 8 for everything not listed.
+  -->
+
+</suppressions>

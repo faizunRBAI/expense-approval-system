@@ -1,0 +1,585 @@
+version: 1
+name: expense-approval-system
+vcs: github
+rollback:
+  strategy: rerun
+
+stages:
+  - id: format
+    kind: lint
+    timeout_minutes: 15
+    steps:
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Verify code formatting (Spotless)
+        run: mvn -B -ntp spotless:check
+
+  - id: static_analysis
+    kind: lint
+    needs: [format]
+    timeout_minutes: 25
+    steps:
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Checkstyle
+        run: mvn -B -ntp checkstyle:check
+      - name: SpotBugs
+        run: mvn -B -ntp compile spotbugs:check
+      - name: Publish static analysis report
+        run: bash scripts/reports/render-report.sh static-analysis "Static Code Analysis" target/checkstyle-result.xml
+      - name: Upload static analysis report
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-static-analysis
+          path: reports/static-analysis
+
+  - id: build
+    kind: build
+    needs: [format]
+    timeout_minutes: 25
+    steps:
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Maven build
+        run: mvn -B -ntp -DskipTests package
+      - name: Upload application jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-jar
+          path: target/*.jar
+
+  - id: unit_tests
+    kind: test
+    needs: [build]
+    timeout_minutes: 30
+    steps:
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Run unit tests
+        run: mvn -B -ntp -Dgroups=unit test
+      - name: Render unit test report
+        run: bash scripts/reports/render-report.sh unit-tests "Unit Tests" target/surefire-reports
+      - name: Upload unit test report
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-unit-tests
+          path: reports/unit-tests
+
+  - id: integration_tests
+    kind: test
+    needs: [build]
+    timeout_minutes: 40
+    steps:
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Run integration tests (Testcontainers PostgreSQL)
+        run: mvn -B -ntp -Pintegration verify -DskipUnitTests=true
+      - name: Render integration test report
+        run: bash scripts/reports/render-report.sh integration-tests "Integration Tests" target/failsafe-reports
+      - name: Upload integration test report
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-integration-tests
+          path: reports/integration-tests
+
+  - id: api_contract_tests
+    kind: test
+    needs: [build]
+    timeout_minutes: 40
+    steps:
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Run API tests (MockMvc + OpenAPI assertions)
+        run: mvn -B -ntp -Dgroups=api test
+      - name: Run contract tests (OpenAPI schema conformance)
+        run: mvn -B -ntp -Dgroups=contract test
+      - name: Render API and contract test report
+        run: bash scripts/reports/render-report.sh api-contract-tests "API and Contract Tests" target/surefire-reports
+      - name: Upload API and contract test report
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-api-contract-tests
+          path: reports/api-contract-tests
+
+  - id: security_tests
+    kind: security
+    needs: [build]
+    timeout_minutes: 60
+    steps:
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Application security tests (authn/authz/headers/injection)
+        run: mvn -B -ntp -Dgroups=security test
+      # The NVD feed is large and rate-limited. Caching the local CVE database
+      # keeps the scan to a couple of minutes after the first run; without it
+      # every run re-downloads the whole corpus.
+      - name: Restore OWASP NVD database cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/owasp/dependency-check-data
+          key: owasp-nvd-${{ runner.os }}-v9
+          restore-keys: owasp-nvd-${{ runner.os }}-
+      - name: OWASP dependency check
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: mvn -B -ntp -Powasp verify -DskipTests
+      - name: Secret scanning (Gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Infrastructure security scan (tfsec)
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: infra
+          soft_fail: false
+      - name: Render security report
+        run: bash scripts/reports/render-report.sh security "Security and Compliance" target/dependency-check-report.html
+      - name: Upload security report
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-security
+          path: reports/security
+
+  - id: docker_publish
+    kind: build_push
+    needs: [unit_tests, integration_tests, api_contract_tests, security_tests, static_analysis]
+    timeout_minutes: 40
+    steps:
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Build application jar
+        run: mvn -B -ntp -DskipTests package
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute lowercase image reference
+        id: imageref
+        run: |
+          set -euo pipefail
+          repo_lower="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=ghcr.io/${repo_lower}" >> "$GITHUB_OUTPUT"
+          echo "tag=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+      - name: Build image
+        run: docker build -t "${{ steps.imageref.outputs.image }}:${{ steps.imageref.outputs.tag }}" .
+      - name: Container vulnerability scan (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.imageref.outputs.image }}:${{ steps.imageref.outputs.tag }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+      - name: Push image to GHCR
+        run: docker push "${{ steps.imageref.outputs.image }}:${{ steps.imageref.outputs.tag }}"
+
+  - id: terraform_plan
+    kind: custom
+    needs: [docker_publish]
+    timeout_minutes: 30
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: us-east-1
+      TF_VAR_project_name: ${{ secrets.PROJECT_NAME }}
+      TF_VAR_aws_region: us-east-1
+      TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+    steps:
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - name: Terraform init
+        working-directory: infra
+        run: |
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ secrets.PROJECT_NAME }}/terraform.tfstate" \
+            -backend-config="region=us-east-1"
+      - name: Terraform format check
+        working-directory: infra
+        run: terraform fmt -check -recursive
+      - name: Terraform validate
+        working-directory: infra
+        run: terraform validate
+      - name: Terraform plan
+        working-directory: infra
+        run: terraform plan -input=false -no-color
+
+  - id: provision
+    kind: provision
+    needs: [terraform_plan]
+    timeout_minutes: 40
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: us-east-1
+      TF_VAR_project_name: ${{ secrets.PROJECT_NAME }}
+      TF_VAR_aws_region: us-east-1
+      TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+    steps:
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - name: Terraform init
+        working-directory: infra
+        run: |
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ secrets.PROJECT_NAME }}/terraform.tfstate" \
+            -backend-config="region=us-east-1"
+      - name: Terraform apply
+        working-directory: infra
+        run: terraform apply -input=false -auto-approve
+
+  - id: puppet_bootstrap
+    kind: configure
+    needs: [provision]
+    timeout_minutes: 40
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: us-east-1
+      TF_VAR_project_name: ${{ secrets.PROJECT_NAME }}
+      TF_VAR_aws_region: us-east-1
+      TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+    steps:
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - name: Terraform init
+        working-directory: infra
+        run: |
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ secrets.PROJECT_NAME }}/terraform.tfstate" \
+            -backend-config="region=us-east-1"
+      - name: Read instance address
+        id: addr
+        working-directory: infra
+        run: |
+          set -euo pipefail
+          ip="$(terraform output -raw public_ip)"
+          echo "ip=${ip}" >> "$GITHUB_OUTPUT"
+      - name: Write SSH key
+        env:
+          SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+      - name: Wait for SSH and trust host
+        env:
+          HOST: ${{ steps.addr.outputs.ip }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do
+            if ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts 2>/dev/null; then
+              if [ -s ~/.ssh/known_hosts ]; then echo "host reachable"; exit 0; fi
+            fi
+            echo "waiting for sshd ($i/30)"; sleep 10
+          done
+          echo "sshd never became reachable" >&2; exit 1
+      - name: Copy Puppet manifests to host
+        env:
+          HOST: ${{ steps.addr.outputs.ip }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          set -euo pipefail
+          scp -i ~/.ssh/deploy_key -r puppet "${SSH_USER}@${HOST}:/tmp/puppet"
+      - name: Run Puppet bootstrap (masterless apply)
+        env:
+          HOST: ${{ steps.addr.outputs.ip }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/deploy_key "${SSH_USER}@${HOST}" 'sudo bash /tmp/puppet/bootstrap.sh'
+
+  - id: configure
+    kind: configure
+    needs: [puppet_bootstrap]
+    timeout_minutes: 40
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: us-east-1
+      TF_VAR_project_name: ${{ secrets.PROJECT_NAME }}
+      TF_VAR_aws_region: us-east-1
+      TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+    steps:
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - name: Install Ansible
+        run: pipx install ansible-core
+      - name: Terraform init
+        working-directory: infra
+        run: |
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ secrets.PROJECT_NAME }}/terraform.tfstate" \
+            -backend-config="region=us-east-1"
+      - name: Read instance address
+        id: addr
+        working-directory: infra
+        run: |
+          set -euo pipefail
+          ip="$(terraform output -raw public_ip)"
+          echo "ip=${ip}" >> "$GITHUB_OUTPUT"
+      - name: Write SSH key
+        env:
+          SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${{ steps.addr.outputs.ip }}" >> ~/.ssh/known_hosts
+      - name: Generate inventory
+        env:
+          HOST: ${{ steps.addr.outputs.ip }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          set -euo pipefail
+          mkdir -p ansible/inventory
+          {
+            echo "[app]"
+            echo "${HOST} ansible_user=${SSH_USER} ansible_ssh_private_key_file=~/.ssh/deploy_key"
+            echo
+            echo "[app:vars]"
+            echo "ansible_ssh_common_args='-o StrictHostKeyChecking=accept-new'"
+          } > ansible/inventory/hosts.ini
+      - name: Compute lowercase image reference
+        id: imageref
+        run: |
+          set -euo pipefail
+          repo_lower="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=ghcr.io/${repo_lower}" >> "$GITHUB_OUTPUT"
+      - name: Deploy application with Ansible
+        env:
+          ANSIBLE_HOST_KEY_CHECKING: "False"
+        run: |
+          set -euo pipefail
+          ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml \
+            -e "app_image=${{ steps.imageref.outputs.image }}" \
+            -e "app_image_tag=${{ github.sha }}" \
+            -e "db_password=${{ secrets.DB_PASSWORD }}" \
+            -e "jwt_secret=${{ secrets.JWT_SECRET }}" \
+            -e "ghcr_user=${{ github.actor }}" \
+            -e "ghcr_token=${{ secrets.GITHUB_TOKEN }}"
+
+  - id: verify
+    kind: verify
+    needs: [configure]
+    timeout_minutes: 25
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: us-east-1
+      TF_VAR_project_name: ${{ secrets.PROJECT_NAME }}
+      TF_VAR_aws_region: us-east-1
+      TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+    steps:
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - name: Terraform init
+        working-directory: infra
+        run: |
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ secrets.PROJECT_NAME }}/terraform.tfstate" \
+            -backend-config="region=us-east-1"
+      - name: Read application URL
+        id: addr
+        working-directory: infra
+        run: |
+          set -euo pipefail
+          ip="$(terraform output -raw public_ip)"
+          echo "ip=${ip}" >> "$GITHUB_OUTPUT"
+      - name: Health verification (/actuator/health)
+        env:
+          BASE_URL: http://${{ steps.addr.outputs.ip }}
+        run: |
+          set -euo pipefail
+          curl --fail --show-error --silent \
+            --retry 20 --retry-delay 15 --retry-all-errors \
+            "${BASE_URL}/actuator/health" -o health.json
+          cat health.json
+          grep -q '"status":"UP"' health.json
+      - name: Smoke tests
+        env:
+          BASE_URL: http://${{ steps.addr.outputs.ip }}
+        run: bash scripts/tests/smoke.sh
+      - name: Render smoke test report
+        run: bash scripts/reports/render-report.sh smoke-tests "Smoke Tests" reports/smoke-tests/raw.txt
+      - name: Upload smoke test report
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-smoke-tests
+          path: reports/smoke-tests
+
+  - id: e2e_tests
+    kind: e2e
+    needs: [verify]
+    timeout_minutes: 30
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: us-east-1
+      TF_VAR_project_name: ${{ secrets.PROJECT_NAME }}
+      TF_VAR_aws_region: us-east-1
+      TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+    steps:
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - name: Terraform init
+        working-directory: infra
+        run: |
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ secrets.PROJECT_NAME }}/terraform.tfstate" \
+            -backend-config="region=us-east-1"
+      - name: Read application URL
+        id: addr
+        working-directory: infra
+        run: |
+          set -euo pipefail
+          ip="$(terraform output -raw public_ip)"
+          echo "ip=${ip}" >> "$GITHUB_OUTPUT"
+      - name: End-to-end approval workflow test
+        env:
+          BASE_URL: http://${{ steps.addr.outputs.ip }}
+        run: bash scripts/tests/e2e.sh
+      - name: Render E2E report
+        run: bash scripts/reports/render-report.sh e2e-tests "End-to-End Tests" reports/e2e-tests/raw.txt
+      - name: Upload E2E report
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-e2e-tests
+          path: reports/e2e-tests
+
+  - id: performance_tests
+    kind: perf
+    needs: [verify]
+    timeout_minutes: 30
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_REGION: us-east-1
+      TF_VAR_project_name: ${{ secrets.PROJECT_NAME }}
+      TF_VAR_aws_region: us-east-1
+      TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+    steps:
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - name: Terraform init
+        working-directory: infra
+        run: |
+          terraform init -input=false -reconfigure \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="key=${{ secrets.PROJECT_NAME }}/terraform.tfstate" \
+            -backend-config="region=us-east-1"
+      - name: Read application URL
+        id: addr
+        working-directory: infra
+        run: |
+          set -euo pipefail
+          ip="$(terraform output -raw public_ip)"
+          echo "ip=${ip}" >> "$GITHUB_OUTPUT"
+      - name: Install k6
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/grafana/k6/releases/download/v0.54.0/k6-v0.54.0-linux-amd64.tar.gz -o /tmp/k6.tar.gz
+          tar -xzf /tmp/k6.tar.gz -C /tmp
+          sudo install /tmp/k6-v0.54.0-linux-amd64/k6 /usr/local/bin/k6
+          k6 version
+      - name: Run k6 performance test
+        env:
+          BASE_URL: http://${{ steps.addr.outputs.ip }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports/performance-tests
+          k6 run --summary-export reports/performance-tests/summary.json tests/performance/load-test.js
+      - name: Render performance report
+        run: bash scripts/reports/render-report.sh performance-tests "Performance Tests" reports/performance-tests/summary.json
+      - name: Upload performance report
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-performance-tests
+          path: reports/performance-tests
+
+  - id: release
+    kind: notify
+    needs: [e2e_tests, performance_tests]
+    timeout_minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Compute release version
+        id: version
+        run: |
+          set -euo pipefail
+          version="v$(date -u +%Y.%m.%d)-${GITHUB_RUN_NUMBER}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Generate release notes
+        run: bash scripts/release/generate-notes.sh "${{ steps.version.outputs.version }}"
+      - name: Create tag and GitHub Release
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          git tag -a "${version}" -m "Release ${version}"
+          git push origin "${version}"
+          gh release create "${version}" \
+            --title "Expense Approval System ${version}" \
+            --notes-file docs/RELEASE_NOTES.md
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-release-notes
+          path: docs/RELEASE_NOTES.md
